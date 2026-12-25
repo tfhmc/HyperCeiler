@@ -122,6 +122,7 @@ class DataSimFlowProxy(
         if (targetFlow != null) {
             proxy?.let { p ->
                 val value = getStateFlowValue(targetFlow) ?: defaultValue
+                if (defaultValue is String && (value as? String).isNullOrEmpty()) return
                 setStateFlowValue(p, value)
             }
         }

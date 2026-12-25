@@ -157,6 +157,6 @@ internal class MobileTypeRenderStateStore {
     private fun isRenderStateReady(subId: Int?): Boolean {
         if (subId == null || !SubscriptionManager.isValidSubscriptionId(subId)) return false
         if (!hasTrackedState(subId)) return false
-        return true
+        return !showNameStates[subId].isNullOrEmpty()
     }
 }

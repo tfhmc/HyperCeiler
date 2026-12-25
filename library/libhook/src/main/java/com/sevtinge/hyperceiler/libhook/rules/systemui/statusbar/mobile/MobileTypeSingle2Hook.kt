@@ -106,11 +106,11 @@ object MobileTypeSingle2Hook : BaseHook() {
     private const val CELL_PROVIDER_METHOD = "getCellProvider"
     private const val ACTIVITY_VISIBLE_FIELD = "inOutVisible"
     private const val ACTIVITY_RESOURCE_FIELD = "inOutResId"
-    private val showNameFlowProxy = DataSimFlowProxy("")
+    private val showNameFlowProxy = DataSimFlowProxy("", keepProxyIdentity = true)
     private val inOutVisibleProxy = DataSimFlowProxy(false, keepProxyIdentity = true)
     private val inOutResIdProxy = DataSimFlowProxy(0, keepProxyIdentity = true)
-    private val mobileTypeSingleVisibleProxy = DataSimFlowProxy(false)
-    private val mobileTypeVisibleProxy = DataSimFlowProxy(false)
+    private val mobileTypeSingleVisibleProxy = DataSimFlowProxy(false, keepProxyIdentity = true)
+    private val mobileTypeVisibleProxy = DataSimFlowProxy(false, keepProxyIdentity = true)
 
     @Volatile
     private var broadcastRegistered = false
@@ -423,8 +423,9 @@ object MobileTypeSingle2Hook : BaseHook() {
             viewModel.getAdditionalInstanceFieldAs<Any>("miuiInteractor")
         }.getOrNull()
         ensureCustomVisibilityFlow(viewModel, interactor, miuiInteractor, subId)
+        val rawShowNameFlow = viewModel.getObjectField("showName")
         if (isEnableDouble) {
-            viewModel.getObjectField("showName")?.let { originalFlow ->
+            rawShowNameFlow?.let { originalFlow ->
                 showNameFlowProxy.setupForSlot(
                     slotIndex,
                     subId,
@@ -490,7 +491,8 @@ object MobileTypeSingle2Hook : BaseHook() {
             viewModel,
             interactor,
             subId,
-            slotIndex
+            slotIndex,
+            rawShowNameFlow
         )
 
         if (isEnableDouble) {
@@ -1028,11 +1030,17 @@ object MobileTypeSingle2Hook : BaseHook() {
         }
     }
 
-    private fun registerMobileStateCollectors(viewModel: Any, interactor: Any?, subId: Int, slotIndex: Int) {
+    private fun registerMobileStateCollectors(
+        viewModel: Any,
+        interactor: Any?,
+        subId: Int,
+        slotIndex: Int,
+        rawShowNameFlow: Any? = null,
+    ) {
         renderStateStore.onCollectorAttached(subId, slotIndex)
 
         collectRenderState(
-            viewModel.getObjectField("showName")
+            rawShowNameFlow ?: viewModel.getObjectField("showName")
         ) { value ->
             renderStateStore.updateShowName(subId, value as? String ?: "")
         }
