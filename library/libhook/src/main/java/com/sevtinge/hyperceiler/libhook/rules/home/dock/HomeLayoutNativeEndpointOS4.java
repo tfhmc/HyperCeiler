@@ -19,6 +19,7 @@ import com.sevtinge.hyperceiler.libhook.base.BaseHook;
 import com.sevtinge.hyperceiler.libhook.base.BaseLoad;
 import com.sevtinge.hyperceiler.libhook.base.FrameworkHookGate;
 import com.sevtinge.hyperceiler.libhook.provider.HomeLayoutPrefsSnapshot;
+import com.sevtinge.hyperceiler.libhook.provider.HomeShareApkProtocol;
 
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -184,7 +185,8 @@ public final class HomeLayoutNativeEndpointOS4 {
     // One immutable provider revision owns both authorization and the decoded layout.
     private record PublishedSnapshot(java.util.Map<String, Object> values, String reason,
         FrameworkHookGate.Fingerprint framework, Snapshot layout, int haptic,
-        long epoch, long revision, long deadline, boolean observed) { }
+        long epoch, long revision, long deadline, boolean observed,
+        boolean launcherShareAuthorized) { }
 
     public record CombinedSnapshot(int available, int flags, long epoch, long revision,
         long deadline, Snapshot layout) {
@@ -213,7 +215,7 @@ public final class HomeLayoutNativeEndpointOS4 {
     private static void invalidateCombinedLocked() {
         if (combinedEpoch == 0) { combinedPublished = null; return; }
         combinedPublished = new PublishedSnapshot(null, null, null, null, -1, combinedEpoch,
-            ++combinedRevision, 0, false);
+            ++combinedRevision, 0, false, false);
     }
 
     public static void startCombinedPrefetch() { ensureRefresher(); }
@@ -231,6 +233,7 @@ public final class HomeLayoutNativeEndpointOS4 {
             || HomeLayoutPrefsSnapshot.DISMISS_KEY.equals(key)
             || HomeLayoutPrefsSnapshot.FREEFORM_SHORTCUT_KEY.equals(key)
             || HomeLayoutPrefsSnapshot.SHARE_APK_KEY.equals(key)
+            || HomeLayoutPrefsSnapshot.SHARE_APK_NATIVE_KEY.equals(key)
             || HomeLayoutPrefsSnapshot.SHORTCUT_MENU_KEY.equals(key)
             || HomeLayoutPrefsSnapshot.RECENT_ICON_KEY.equals(key)
             || HomeLayoutPrefsSnapshot.RECENT_TEXT_KEY.equals(key)
@@ -518,6 +521,10 @@ public final class HomeLayoutNativeEndpointOS4 {
         if (source == null) return false;
         final java.util.Map<String, Object> complete = source.values();
         final Snapshot layout = decodeLayout(complete);
+        final int flags = deriveHyosFlags(complete, source.reason(), source.framework());
+        final boolean launcherShareAuthorized = (flags & HYOS_SHARE_APK) != 0
+            && validCombinedLayout(layout)
+            && readBoolean(complete, HomeLayoutPrefsSnapshot.SHARE_APK_NATIVE_KEY, false);
         final long deadline = started + HYOS_MAX_SNAPSHOT_AGE_NANOS;
         synchronized (refresherLock) {
             final long now = SystemClock.elapsedRealtimeNanos();
@@ -527,7 +534,8 @@ public final class HomeLayoutNativeEndpointOS4 {
             BaseHook.putHotReloadRuntimeState(RELOAD_CACHE_KEY, complete);
             cachedValues = complete;
             combinedPublished = new PublishedSnapshot(complete, source.reason(), source.framework(),
-                layout, source.haptic(), combinedEpoch, ++combinedRevision, deadline, observing);
+                layout, source.haptic(), combinedEpoch, ++combinedRevision, deadline, observing,
+                launcherShareAuthorized);
         }
         notifyConfigObservers(false);
         return true;
@@ -602,7 +610,8 @@ public final class HomeLayoutNativeEndpointOS4 {
             int colorOverride = extras.getInt(colorKey, -1);
             if (colorOverride == 0 || colorOverride == 1) values.put(colorKey, colorOverride);
             for (String key : new String[] {HomeLayoutPrefsSnapshot.SHORTCUT_MENU_KEY,
-                    HomeLayoutPrefsSnapshot.SHARE_APK_KEY, HomeLayoutPrefsSnapshot.FREEFORM_SHORTCUT_KEY}) {
+                    HomeLayoutPrefsSnapshot.SHARE_APK_KEY, HomeLayoutPrefsSnapshot.SHARE_APK_NATIVE_KEY,
+                    HomeLayoutPrefsSnapshot.FREEFORM_SHORTCUT_KEY}) {
                 if (extras.getInt(key, 0) == 1) values.put(key, 1);
             }
         }
@@ -927,6 +936,42 @@ public final class HomeLayoutNativeEndpointOS4 {
         return result == null ? unavailableCombined(combinedPublished) : result;
     }
 
+    /** ActivityStarter runs under system locks. Only consult the pre-authorized published snapshot here. */
+    public static boolean launcherShareRequested() {
+        final PublishedSnapshot value = combinedPublished;
+        if (paused || value == null || !value.launcherShareAuthorized()) return false;
+        final long now = SystemClock.elapsedRealtimeNanos();
+        return isCombinedLeaseLive(value, now)
+            || (observing && value.observed() && lastPkgEnabled && isObservedLeaseWindow(value, now));
+    }
+
+    static int shareApkMode() {
+        ensureRefresher();
+        requestRetry();
+        Integer mode = tryReadShareApkMode();
+        if (mode != null) return mode;
+        mode = tryReadShareApkMode();
+        return mode == null ? HomeShareApkProtocol.UNAVAILABLE : mode;
+    }
+
+    /** Null means the publication changed while its framework gate was inspected. */
+    @SuppressWarnings("PMD.CompareObjectsWithEquals")
+    private static Integer tryReadShareApkMode() {
+        final PublishedSnapshot value = combinedPublished;
+        final long now = SystemClock.elapsedRealtimeNanos();
+        final long deadline = effectiveCombinedDeadline(value, now);
+        if (deadline <= 0) return HomeShareApkProtocol.UNAVAILABLE;
+        final int flags = deriveHyosFlags(value.values(), value.reason(), value.framework());
+        final long finished = SystemClock.elapsedRealtimeNanos();
+        if (combinedPublished != value || paused) return null;
+        if (finished < now || finished >= deadline || (flags & HYOS_SHARE_APK) == 0
+            || !validCombinedLayout(value.layout())) {
+            return HomeShareApkProtocol.UNAVAILABLE;
+        }
+        return readBoolean(value.values(), HomeLayoutPrefsSnapshot.SHARE_APK_NATIVE_KEY, false)
+            ? HomeShareApkProtocol.LAUNCHER : HomeShareApkProtocol.EXPORT;
+    }
+
     /** Null means the publication changed while its framework gate was inspected. */
     @SuppressWarnings("PMD.CompareObjectsWithEquals")
     private static CombinedSnapshot tryReadCombinedSnapshot() {
@@ -964,8 +1009,7 @@ public final class HomeLayoutNativeEndpointOS4 {
     private static long effectiveCombinedDeadline(PublishedSnapshot value, long now) {
         if (isCombinedLeaseLive(value, now)) return value.deadline();
         if (observing && !paused && value != null && value.values() != null && value.observed()
-            && now > 0 && now <= Long.MAX_VALUE - HYOS_MAX_SNAPSHOT_AGE_NANOS
-            && now >= value.deadline() - HYOS_MAX_SNAPSHOT_AGE_NANOS) {
+            && isObservedLeaseWindow(value, now)) {
             if (!isModulePackageEnabled()) {
                 synchronized (refresherLock) {
                     if (combinedPublished == value) invalidateCombinedLocked();
@@ -1010,6 +1054,11 @@ public final class HomeLayoutNativeEndpointOS4 {
         lastPkgEnabled = enabled;
         lastPkgCheckAtNanos = now;
         return enabled;
+    }
+
+    private static boolean isObservedLeaseWindow(PublishedSnapshot value, long now) {
+        return now > 0 && now <= Long.MAX_VALUE - HYOS_MAX_SNAPSHOT_AGE_NANOS
+            && now >= value.deadline() - HYOS_MAX_SNAPSHOT_AGE_NANOS;
     }
 
     private static boolean isCombinedLeaseLive(PublishedSnapshot value, long now) {
@@ -1587,7 +1636,7 @@ public final class HomeLayoutNativeEndpointOS4 {
         return false;
     }
 
-    private static boolean verifyLauncherProcess(int uid, int pid) {
+    static boolean verifyLauncherProcess(int uid, int pid) {
         if (pid <= 0 || !uidBelongsToLauncher(uid)) return false;
         final byte[] command = new byte[64];
         try (FileInputStream input = new FileInputStream("/proc/" + pid + "/cmdline")) {

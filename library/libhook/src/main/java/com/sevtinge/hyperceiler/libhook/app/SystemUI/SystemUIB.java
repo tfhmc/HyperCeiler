@@ -58,6 +58,7 @@ import com.sevtinge.hyperceiler.libhook.rules.systemui.controlcenter.tiles.NewFl
 import com.sevtinge.hyperceiler.libhook.rules.systemui.controlcenter.tiles.ReduceBrightColorsTile;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.controlcenter.tiles.SnowLeopardModeTile;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.controlcenter.tiles.SunlightModeTile;
+import com.sevtinge.hyperceiler.libhook.rules.systemui.controlcenter.tiles.TaplusTile;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.lockscreen.AllowThirdLockScreenUseFace;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.lockscreen.DisableUnlockByBleToast;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.lockscreen.HideLockScreenHint;
@@ -67,6 +68,7 @@ import com.sevtinge.hyperceiler.libhook.rules.systemui.lockscreen.KeepNotificati
 import com.sevtinge.hyperceiler.libhook.rules.systemui.lockscreen.LockScreenDoubleTapToSleep;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.lockscreen.NotificationShowOnKeyguard;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.lockscreen.ScramblePIN;
+import com.sevtinge.hyperceiler.libhook.rules.systemui.navigation.HandleLineCustom;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.navigation.HideGestureLine;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.navigation.RotationButtonB;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.other.AutoSEffSwitchForSystemUi;
@@ -87,6 +89,7 @@ import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.DoubleTapToSlee
 import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.HideStatusBarBeforeScreenshot;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.clock.StatusBarClockNew;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.battery.BatteryDetailIndicator;
+import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.battery.BatteryPositionOS4;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.icon.all.BatteryStyle;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.icon.all.DataSaverIconOS4;
 import com.sevtinge.hyperceiler.libhook.rules.systemui.statusbar.icon.all.HideVoWiFiIcon;
@@ -135,8 +138,19 @@ public class SystemUIB extends BaseLoad {
         initHook(new com.sevtinge.hyperceiler.libhook.rules.home.dock.DockGlassRendererSystemUI(),
             isHyperOSVersion(4f));
         MiuiStub.createHook();
+        final boolean os4 = isHyperOSVersion(4f);
+        final boolean hideLine = PrefsBridge.getBoolean("system_ui_hide_navigation_bar");
+        final boolean customLine = PrefsBridge.getBoolean("system_ui_navigation_handle_custom");
+        if (os4) {
+            // 隐藏提示线时保留自定义配置，避免两套规则同时替换颜色。
+            initHook(new HandleLineCustom(), customLine && !hideLine);
+        }
         initHook(new com.sevtinge.hyperceiler.libhook.rules.systemui.navigation.BackGestureWidthOS4(),
             isHyperOSVersion(4f));
+        if (isHyperOSVersion(4f) && android.os.Build.VERSION.SDK_INT == 37
+            && PrefsBridge.getBoolean("system_ui_disable_volume")) {
+            initHook(new com.sevtinge.hyperceiler.libhook.rules.systemui.NativeVolumeDialogOS4());
+        }
         // PluginHelper
         initHook(NewPluginHelperKt.INSTANCE);
         // Actions
@@ -173,8 +187,14 @@ public class SystemUIB extends BaseLoad {
             PrefsBridge.getBoolean("system_ui_status_bar_battery_percent_mark") ||
             PrefsBridge.getBoolean("system_ui_status_bar_battery_charging");
         initHook(HideBatteryIconB.INSTANCE, isHideBatteryIcon);
+        boolean swapBattery = PrefsBridge.getBoolean("system_ui_status_bar_battery_style_change_location");
+        boolean swapExternal = swapBattery &&
+            com.sevtinge.hyperceiler.libhook.utils.api.DeviceHelper.System.isMoreHyperOSVersion(4f);
+        initHook(BatteryPositionOS4.INSTANCE, swapExternal &&
+            !PrefsBridge.getBoolean("system_ui_status_bar_battery_icon") &&
+            !PrefsBridge.getBoolean("system_ui_status_bar_battery_percent"));
         initHook(BatteryStyle.INSTANCE, PrefsBridge.getBoolean("system_ui_status_bar_battery_style_enable_custom") ||
-            PrefsBridge.getBoolean("system_ui_status_bar_battery_style_change_location"));
+            (swapBattery && !swapExternal));
         initHook(BatteryDetailIndicator.INSTANCE, PrefsBridge.getBoolean("system_ui_statusbar_battery_detail_enable"));
 
         // 网速指示器
@@ -203,9 +223,7 @@ public class SystemUIB extends BaseLoad {
         initHook(HideStrongToast.INSTANCE, PrefsBridge.getBoolean("system_ui_status_bar_hide_smart_strong_toast"));
 
         // 导航栏
-        // Hides only the drawn gesture line via color replacements; keeps touch area intact.
-        initHook(new HideGestureLine(), PrefsBridge.getBoolean("system_ui_hide_navigation_bar")
-            && !PrefsBridge.getBoolean("system_ui_navigation_handle_custom"));
+        initHook(new HideGestureLine(), hideLine && (os4 || !customLine));
         initHook(RotationButtonB.INSTANCE, PrefsBridge.getStringAsInt("system_framework_other_rotation_button_int", 0) != 0);
 
         // 控制与通知中心
@@ -241,6 +259,7 @@ public class SystemUIB extends BaseLoad {
                 PrefsBridge.getStringAsInt("system_control_center_sunshine_new_mode", 0) != 0
         );
         initHook(new FixTilesList(), PrefsBridge.getBoolean("system_ui_control_center_fix_tiles_list"));
+        initHook(new TaplusTile(), isHyperOSVersion(4f) && PrefsBridge.getBoolean("security_center_taplus"));
 
         // Media Card
         int ncBgMode = PrefsBridge.getStringAsInt("system_ui_control_center_media_control_background_mode", 0);
